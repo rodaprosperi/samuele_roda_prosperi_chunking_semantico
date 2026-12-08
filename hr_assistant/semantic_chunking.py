@@ -1,91 +1,67 @@
-import os
-import uuid
-import hashlib
+import re
+import numpy as np
+import ollama
+from sklearn.metrics.pairwise import cosine_similarity
 from config import Config
-from semantic_chunking import SemanticChunking
 
 
-class DocumentProcessor:
+class SemanticChunking:
+    def __init__(self, breakpoint_percentile=95, buffer_size=1):
+        self.model_name = Config.MODEL_NAME
+        self.breakpoint_percentile = breakpoint_percentile
+        self.buffer_size = buffer_size
 
-    @staticmethod
-    def read_first_lines(file_path, n_lines=100):
-        with open(file_path, "r", encoding="utf-8") as file:
-            return [line.strip() for line, _ in zip(file, range(n_lines))]
+    def _process_sentences(self, text):
+        raw_sentences = [
+            s.strip() for s in re.split(r"(?<=[.?!])\s+", text) if s.strip()
+        ]
+        sentences = [{"sentence": s, "index": i} for i, s in enumerate(raw_sentences)]
 
-    @staticmethod
-    def get_file_hash(file_path):
-        """Calculate MD5 hash of file content"""
-        hash_md5 = hashlib.md5()
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(4096), b""):
-                hash_md5.update(chunk)
-        return hash_md5.hexdigest()
-
-    @staticmethod
-    def get_document_metadata(file_path):
-        """Get document metadata including hash and last modified time"""
-        return {
-            "hash": DocumentProcessor.get_file_hash(file_path),
-            "last_modified": os.path.getmtime(file_path),
-            "source": os.path.basename(file_path),
-        }
-
-    @staticmethod
-    def process_single_document(file_path):
-        """Process a single document into semantic chunks"""
-        documents = []
-        metadatas = []
-        ids = []
-
-        with open(file_path, "r", encoding="utf-8") as file:
-            txt = file.read()
-            chunks = SemanticChunking.chunk_it(txt)
-            file_metadata = DocumentProcessor.get_document_metadata(file_path)
-
-            for chunk in chunks:
-                if not chunk.isspace() and not chunk == "":
-                    documents.append(chunk)
-                    metadatas.append(file_metadata)
-                    ids.append(str(uuid.uuid4()))
-
-        return documents, metadatas, ids
-
-    @staticmethod
-    def process_documents(db):
-        """Process documents and sync with database"""
-        current_files = {
-            f: DocumentProcessor.get_document_metadata(
-                os.path.join(Config.DOCUMENTS_DIR, f)
+        for i, current in enumerate(sentences):
+            context_range = range(
+                max(0, i - self.buffer_size),
+                min(len(sentences), i + self.buffer_size + 1),
             )
-            for f in os.listdir(Config.DOCUMENTS_DIR)
-            if f.endswith(".txt")
-        }
+            current["combined_sentence"] = " ".join(
+                sentences[j]["sentence"] for j in context_range
+            )
 
-        existing_files = db.get_tracked_files()
+        return sentences
 
-        files_to_add = set(current_files.keys()) - set(existing_files.keys())
-        files_to_remove = set(existing_files.keys()) - set(current_files.keys())
+    def _calculate_distances(self, sentences):
+        embeddings = [
+            ollama.embeddings(model=self.model_name, prompt=s["combined_sentence"])[
+                "embedding"
+            ]
+            for s in sentences
+        ]
 
-        files_to_update = {
-            f
-            for f in set(current_files.keys()) & set(existing_files.keys())
-            if current_files[f]["hash"] != existing_files[f]["hash"]
-        }
+        distances = []
+        for i in range(len(sentences) - 1):
+            distance = 1 - cosine_similarity([embeddings[i]], [embeddings[i + 1]])[0][0]
+            distances.append(distance)
 
-        for action, files in [("add", files_to_add), ("update", files_to_update)]:
-            for filename in files:
-                file_path = os.path.join(Config.DOCUMENTS_DIR, filename)
-                documents, metadatas, ids = DocumentProcessor.process_single_document(
-                    file_path
-                )
+        return distances
 
-                if action == "update":
-                    db.remove_document_by_source(filename)
+    def chunk_text(self, text):
+        sentences = self._process_sentences(text)
+        if len(sentences) <= 1:
+            return [s["sentence"] for s in sentences]
 
-                if documents:
-                    db.add_documents(documents, metadatas, ids)
+        print("SENTENCES:", sentences[:2])
+        distances = self._calculate_distances(sentences)
+        print("DISTANCES:", distances[:2])
 
-        for filename in files_to_remove:
-            db.remove_document_by_source(filename)
+        threshold = np.percentile(distances, self.breakpoint_percentile)
+        split_points = [i for i, d in enumerate(distances) if d > threshold]
+        print("SPLIT POINTS:", split_points)
 
-        return len(files_to_add), len(files_to_update), len(files_to_remove)
+        chunks = []
+        start = 0
+        for point in split_points + [len(sentences) - 1]:
+            chunk = " ".join(s["sentence"] for s in sentences[start : point + 1])
+            print("CHUNK:", chunk)
+            chunks.append(chunk)
+            start = point + 1
+
+        return chunks

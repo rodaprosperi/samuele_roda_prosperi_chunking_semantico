@@ -2,6 +2,7 @@ import os
 import uuid
 import hashlib
 from config import Config
+from semantic_chunking import SemanticChunking
 
 
 class DocumentProcessor:
@@ -13,6 +14,7 @@ class DocumentProcessor:
 
     @staticmethod
     def get_file_hash(file_path):
+        """Calculate MD5 hash of file content"""
         hash_md5 = hashlib.md5()
         with open(file_path, "rb") as f:
             for chunk in iter(lambda: f.read(4096), b""):
@@ -21,6 +23,7 @@ class DocumentProcessor:
 
     @staticmethod
     def get_document_metadata(file_path):
+        """Get document metadata including hash and last modified time"""
         return {
             "hash": DocumentProcessor.get_file_hash(file_path),
             "last_modified": os.path.getmtime(file_path),
@@ -29,12 +32,15 @@ class DocumentProcessor:
 
     @staticmethod
     def process_single_document(file_path):
+        """Process a single document into semantic chunks"""
         documents = []
         metadatas = []
         ids = []
 
         with open(file_path, "r", encoding="utf-8") as file:
-            chunks = file.read().replace("\n", ".").split("### ")
+            txt = file.read()
+            sc = SemanticChunking()
+            chunks = sc.chunk_text(txt)
             file_metadata = DocumentProcessor.get_document_metadata(file_path)
 
             for chunk in chunks:
@@ -47,6 +53,7 @@ class DocumentProcessor:
 
     @staticmethod
     def process_documents(db):
+        """Process documents and sync with database"""
         current_files = {
             f: DocumentProcessor.get_document_metadata(
                 os.path.join(Config.DOCUMENTS_DIR, f)
@@ -54,23 +61,17 @@ class DocumentProcessor:
             for f in os.listdir(Config.DOCUMENTS_DIR)
             if f.endswith(".txt")
         }
-        print("Current files in directory:", current_files)
 
         existing_files = db.get_tracked_files()
-        print("Existing files in db:", existing_files)
 
         files_to_add = set(current_files.keys()) - set(existing_files.keys())
-        print("Files to add:", files_to_add)
-
         files_to_remove = set(existing_files.keys()) - set(current_files.keys())
-        print("Files to remove:", files_to_remove)
 
         files_to_update = {
             f
             for f in set(current_files.keys()) & set(existing_files.keys())
             if current_files[f]["hash"] != existing_files[f]["hash"]
         }
-        print("Files to update:", files_to_update)
 
         for action, files in [("add", files_to_add), ("update", files_to_update)]:
             for filename in files:
