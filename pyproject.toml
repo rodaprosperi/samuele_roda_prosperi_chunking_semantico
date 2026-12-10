@@ -13,7 +13,8 @@ dependencies = [
     "openai (>=3.66.0,<4.0.0)",
     "scikit-learn (>=1.9.1,<2.0.0)",
     "opentelemetry-sdk (<1.39)",
-    "grpcio (==1.68.1)"
+    "grpcio (==1.68.1)",
+    "python-dotenv (>=1.2.4,<2.0.0)"
 ]
 
 
